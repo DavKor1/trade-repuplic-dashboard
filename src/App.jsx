@@ -44,7 +44,7 @@ const MONTHS = ["Jan","Feb","Mär","Apr","Mai","Jun","Jul","Aug","Sep","Okt","No
 const monthLabel = k => { const [y, m] = k.split("-"); return MONTHS[+m - 1] + " '" + y.slice(2); };
 
 const TYPE_LABELS = {
-  CUSTOMER_INBOUND: "Einzahlung", BUY: "Kauf", SELL: "Verkauf",
+  CUSTOMER_INBOUND: "Einzahlung", BUY: "Kauf", SAVINGS_PLAN: "Sparplan", SELL: "Verkauf",
   DIVIDEND: "Dividende", INTEREST_PAYMENT: "Zinsen",
   CARD_TRANSACTION: "Kartenzahlung", TRANSFER_INBOUND: "Eingang",
   TRANSFER_OUTBOUND: "Ausgang", TRANSFER_INSTANT_OUTBOUND: "Sofortüberweis.",
@@ -61,7 +61,10 @@ function processData(txs) {
 
   const inflows = txs.filter(t => cashInTypes.includes(t.type) && get(t, "amount") > 0);
   const outflows = txs.filter(t => cashOutTypes.includes(t.type) || (cashInTypes.includes(t.type) && get(t, "amount") < 0));
-  const buys = txs.filter(t => t.type === "BUY");
+  const allBuys = txs.filter(t => t.type === "BUY");
+  const isSPA = t => (t.description || "").toLowerCase().includes("savings plan");
+  const spabuys = allBuys.filter(isSPA);
+  const buys = allBuys.filter(t => !isSPA(t));
   const sells = txs.filter(t => t.type === "SELL");
   const dividends = txs.filter(t => t.type === "DIVIDEND");
   const interest = txs.filter(t => t.type === "INTEREST_PAYMENT");
@@ -70,7 +73,7 @@ function processData(txs) {
   const totalIn = inflows.reduce((s, t) => s + get(t, "amount"), 0);
   const totalOut = outflows.reduce((s, t) => s + Math.abs(get(t, "amount")), 0);
   const netDeposited = totalIn - totalOut;
-  const totalInvested = buys.reduce((s, t) => s + Math.abs(get(t, "amount")), 0);
+  const totalInvested = allBuys.reduce((s, t) => s + Math.abs(get(t, "amount")), 0);
   const totalFees = txs.reduce((s, t) => s + Math.abs(get(t, "fee")), 0);
   const totalTax = txs.reduce((s, t) => s + Math.abs(get(t, "tax")), 0);
   const totalDiv = dividends.reduce((s, t) => s + get(t, "amount"), 0);
@@ -97,7 +100,7 @@ function processData(txs) {
     }
   });
 
-  buys.forEach(t => { const k = monthKey(t.date); invNetMap[k] = (invNetMap[k] || 0) - Math.abs(get(t, "amount")); cashNetMap[k] = (cashNetMap[k] || 0) - Math.abs(get(t, "amount")); });
+  allBuys.forEach(t => { const k = monthKey(t.date); invNetMap[k] = (invNetMap[k] || 0) - Math.abs(get(t, "amount")); cashNetMap[k] = (cashNetMap[k] || 0) - Math.abs(get(t, "amount")); });
   sells.forEach(t => { const k = monthKey(t.date); invNetMap[k] = (invNetMap[k] || 0) + Math.abs(get(t, "amount")); cashNetMap[k] = (cashNetMap[k] || 0) + Math.abs(get(t, "amount")); });
   [...dividends, ...interest].forEach(t => {
     const k = monthKey(t.date);
@@ -107,7 +110,7 @@ function processData(txs) {
 
   // Net investment capital: total buys - total sells (what's actually still deployed)
   const netInvMap = {};
-  buys.forEach(t => { const k = monthKey(t.date); netInvMap[k] = (netInvMap[k] || 0) + Math.abs(get(t, "amount")); });
+  allBuys.forEach(t => { const k = monthKey(t.date); netInvMap[k] = (netInvMap[k] || 0) + Math.abs(get(t, "amount")); });
   sells.forEach(t => { const k = monthKey(t.date); netInvMap[k] = (netInvMap[k] || 0) - Math.abs(get(t, "amount")); });
 
   const allMonths = [...new Set([
@@ -143,13 +146,14 @@ function processData(txs) {
   // ── Current holdings ──
   const sharesMap = {};
   const holdInfoMap = {};
-  buys.forEach(t => {
+  allBuys.forEach(t => {
     const k = t.name || t.symbol || "Unbekannt";
     sharesMap[k] = (sharesMap[k] || 0) + Math.abs(get(t, "shares"));
-    if (!holdInfoMap[k]) holdInfoMap[k] = { name: k, asset_class: t.asset_class, invested: 0, fees: 0, count: 0 };
+    if (!holdInfoMap[k]) holdInfoMap[k] = { name: k, asset_class: t.asset_class, invested: 0, fees: 0, count: 0, spaCount: 0 };
     holdInfoMap[k].invested += Math.abs(get(t, "amount"));
     holdInfoMap[k].fees += Math.abs(get(t, "fee"));
-    holdInfoMap[k].count++;
+    if (isSPA(t)) holdInfoMap[k].spaCount++;
+    else holdInfoMap[k].count++;
   });
   sells.forEach(t => {
     const k = t.name || t.symbol || "Unbekannt";
@@ -468,8 +472,8 @@ function TabPortfolio({ data }) {
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
           <thead>
             <tr style={{ borderBottom: `1px solid ${T.border}` }}>
-              {["#", "Name", "Klasse", "Kaufwert gesamt", "Käufe", "Gebühren", "Portfolioanteil"].map(h => (
-                <th key={h} style={{ padding: "8px 12px", textAlign: h === "#" || h === "Käufe" ? "center" : "left", ...css.label, color: T.text2 }}>{h}</th>
+              {["#", "Name", "Klasse", "Kaufwert gesamt", "Käufe / SPA", "Gebühren", "Portfolioanteil"].map(h => (
+                <th key={h} style={{ padding: "8px 12px", textAlign: h === "#" || h === "Käufe / SPA" ? "center" : "left", ...css.label, color: T.text2, whiteSpace: "nowrap" }}>{h}</th>
               ))}
             </tr>
           </thead>
@@ -488,7 +492,7 @@ function TabPortfolio({ data }) {
                     <span style={{ background: bs.bg, color: bs.color, fontSize: 11, padding: "3px 8px", borderRadius: 6, fontWeight: 500 }}>{h.asset_class || "–"}</span>
                   </td>
                   <td style={{ padding: "10px 12px", ...css.mono, color: T.green }}>{fmtEur(h.invested)}</td>
-                  <td style={{ padding: "10px 12px", textAlign: "center", color: T.text1, ...css.mono }}>{h.count}</td>
+                  <td style={{ padding: "10px 12px", textAlign: "center", color: T.text1, ...css.mono, whiteSpace: "nowrap", minWidth: 90 }}>{h.count ?? 0} / {h.spaCount ?? 0}</td>
                   <td style={{ padding: "10px 12px", color: h.fees > 0 ? T.amber : T.text2, ...css.mono }}>{h.fees > 0 ? fmtEur(h.fees) : "—"}</td>
                   <td style={{ padding: "10px 12px", minWidth: 130 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
